@@ -608,6 +608,34 @@ def fetch_salemorning_items(existing_keys: set[tuple[str, str, str]]) -> list[di
     return found
 
 
+MAJOR_EVENT_KEYWORDS = (
+    "킥스데이", "킥스위크", "겨울 세일", "여름 세일", "봄 세일", "가을 세일",
+    "시즌오프", "오 세일", "감사제", "슈퍼세일", "블랙프라이데이", "올영세일",
+    "빅세일", "메가세일", "페스타", "위크", "세일",
+)
+FLAGSHIP_BRANDS = (
+    "무신사", "스팀", "steam", "스파오", "올리브영", "유니클로", "에잇세컨즈",
+    "29cm", "쿠팡", "ssg", "오늘의집", "컬리", "11번가", "롯데온", "지그재그", "에이블리",
+)
+
+
+def event_priority_score(item: dict) -> int:
+    """Rank major mall/brand events above single-product hot deals."""
+    text = f"{item.get('brand', '')} {item.get('product', '')} {item.get('where', '')}".lower()
+    restr = str(item.get("restriction", ""))
+    is_mall_event = "세일모닝" in restr or "공식 세일" in str(item.get("condition", ""))
+    score = 0
+    if is_mall_event:
+        score += 100
+    if any(kw in text for kw in MAJOR_EVENT_KEYWORDS):
+        score += 25 if is_mall_event else 40
+    if any(kw in text for kw in ("킥스데이", "킥스위크", "겨울 세일", "시즌오프", "오 세일", "올영세일", "감사제", "슈퍼세일", "블랙프라이데이")):
+        score += 20
+    if any(b in text for b in FLAGSHIP_BRANDS):
+        score += 15
+    return score
+
+
 def select_daily_batch(candidates: list[dict], limit: int = DAILY_NEW_TARGET) -> list[dict]:
     """Select up to `limit` items while preferring distinct categories for balanced daily posting."""
     picked: list[dict] = []
@@ -684,15 +712,14 @@ def main() -> int:
         seen.add(k)
         kept.append(item)
 
-    # Collect BOTH individual product deals (단품 할인) AND mall-wide events (큰 세일)
-    product_deals = fetch_ppomppu_product_deals(seen)
+    # Collect MAJOR mall-wide events (큰 행사) FIRST, then individual product deals (단품 할인)
     mall_events = fetch_salemorning_items(seen)
+    product_deals = fetch_ppomppu_product_deals(seen)
     fetch_naver_candidates()
 
-    # Mix product deals first + mall events, pick up to DAILY_NEW_TARGET (3) with distinct categories
     pool = []
     local_seen = set(seen)
-    for item in product_deals + mall_events:
+    for item in mall_events + product_deals:
         if not is_valid_item(item):
             continue
         k = dedup_key(item)
@@ -701,6 +728,8 @@ def main() -> int:
         local_seen.add(k)
         pool.append(item)
 
+    # Sort strictly by major event priority first, then sooner end date
+    pool.sort(key=lambda x: (-event_priority_score(x), str(x.get("end", ""))))
     daily_added = select_daily_batch(pool, limit=DAILY_NEW_TARGET)
     kept.extend(daily_added)
     kept.sort(key=lambda x: (str(x.get("end", "")), str(x.get("category", ""))))
