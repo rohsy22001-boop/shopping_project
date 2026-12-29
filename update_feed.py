@@ -131,10 +131,20 @@ def clean_text(value: str, limit: int) -> str:
     return text[:limit].strip()
 
 
+BLOCKED_HOST_PARTS = ("ads-partners.", "partners.", "ads.", "ad.", "link.coupang.com", "coupa.ng", "click.", "track.", "redirect.")
+BLOCKED_PATH_PARTS = ("/banners/", "/banner/", "/ads/", "/ad/", "affiliate", "bannerid", "utm_", "click")
+
+
 def is_allowed_url(url: str) -> bool:
     if not url or not url.startswith("https://") or "?" in url or len(url) > 220:
         return False
-    host = (urllib.parse.urlsplit(url).hostname or "").lower().rstrip(".")
+    p = urllib.parse.urlsplit(url)
+    host = (p.hostname or "").lower().rstrip(".")
+    path = (p.path or "").lower()
+    if any(b in host for b in BLOCKED_HOST_PARTS) or host.startswith(("ad.", "ads.", "ads-")):
+        return False
+    if any(b in path for b in BLOCKED_PATH_PARTS):
+        return False
     return any(host == d or host.endswith("." + d) for d in ALLOWED_MALLS)
 
 
