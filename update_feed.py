@@ -79,6 +79,16 @@ MALL_URL_MAP = {
     "스파오": ("스파오", "https://spao.com/"),
     "유니클로": ("유니클로", "https://www.uniqlo.com/kr/"),
     "에잇세컨즈": ("에잇세컨즈", "https://www.ssfshop.com/8seconds"),
+    "ssf샵": ("SSF샵", "https://www.ssfshop.com/"),
+    "ssf": ("SSF샵", "https://www.ssfshop.com/"),
+    "이마트몰": ("SSG", "https://www.ssg.com/"),
+    "신세계몰": ("SSG", "https://www.ssg.com/"),
+    "로켓": ("쿠팡", "https://www.coupang.com/"),
+    "쿠팡와우": ("쿠팡", "https://www.coupang.com/"),
+    "네이버플러스": ("네이버쇼핑", "https://shopping.naver.com/"),
+    "십일번가": ("11번가", "https://www.11st.co.kr/"),
+    "오늘의집": ("오늘의집", "https://ohou.se/"),
+    "마켓컬리": ("컬리", "https://www.kurly.com/"),
 }
 
 # 10 verified major Korean online shopping malls (big events)
@@ -512,6 +522,74 @@ def parse_product_deal_title(title: str, today: dt.date) -> dict | None:
     }
 
 
+def _decode_xml_bytes(xml_bytes: bytes) -> str:
+    """Safely decode RSS bytes that may be UTF-8, EUC-KR, or CP949 (e.g. ppomppu.co.kr)."""
+    m_enc = re.search(rb'encoding=["\x27]([A-Za-z0-9._-]+)["\x27]', xml_bytes[:200])
+    declared = m_enc.group(1).decode("ascii", "ignore").lower() if m_enc else ""
+    candidates: list[str] = []
+    if declared:
+        if declared in ("euc-kr", "euc_kr", "ks_c_5601-1987"):
+            candidates.extend(["cp949", "euc-kr"])
+        else:
+            candidates.append(declared)
+    candidates.extend(["utf-8-sig", "utf-8", "cp949", "euc-kr"])
+    seen_enc: set[str] = set()
+    for enc in candidates:
+        if enc in seen_enc:
+            continue
+        seen_enc.add(enc)
+        try:
+            return xml_bytes.decode(enc)
+        except (LookupError, UnicodeDecodeError):
+            continue
+    return xml_bytes.decode("cp949", errors="replace")
+
+
+def _extract_rss_titles(xml_bytes: bytes) -> tuple[list[str], str]:
+    """Extract <item><title> strings from RSS bytes, tolerating EUC-KR and malformed XML."""
+    text = _decode_xml_bytes(xml_bytes)
+    # Strip illegal XML 1.0 control characters and normalize encoding declaration
+    text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", text)
+    text_utf8 = re.sub(
+        r'(<\?xml[^>]*encoding=["\x27])[^"\x27]+(["\x27])',
+        r"\1utf-8\2",
+        text,
+        count=1,
+        flags=re.I,
+    )
+    # 1) Standard ElementTree parse
+    try:
+        root = ET.fromstring(text_utf8.encode("utf-8"))
+        titles = [(n.findtext("title") or "").strip() for n in root.findall(".//item")[:60]]
+        return [t for t in titles if t], "xml"
+    except ET.ParseError:
+        pass
+
+    # 2) Repair bare '&' not part of an XML entity and retry ElementTree
+    repaired = re.sub(r"&(?!amp;|lt;|gt;|quot;|apos;|#\d+;|#x[0-9a-fA-F]+;)", "&amp;", text_utf8)
+    try:
+        root = ET.fromstring(repaired.encode("utf-8"))
+        titles = [(n.findtext("title") or "").strip() for n in root.findall(".//item")[:60]]
+        return [t for t in titles if t], "xml-repaired"
+    except ET.ParseError:
+        pass
+
+    # 3) Safe regex fallback for <item>...<title>...</title>...</item>
+    titles: list[str] = []
+    for block in re.findall(r"<item\b[^>]*>(.*?)</item>", text, flags=re.I | re.S)[:60]:
+        m_title = re.search(r"<title\b[^>]*>(.*?)</title>", block, flags=re.I | re.S)
+        if not m_title:
+            continue
+        raw_title = m_title.group(1).strip()
+        m_cdata = re.match(r"^<!\[CDATA\[(.*?)\]\]>$", raw_title, flags=re.S)
+        if m_cdata:
+            raw_title = m_cdata.group(1)
+        cleaned = " ".join(html.unescape(re.sub(r"<[^>]+>", " ", raw_title)).split())
+        if cleaned:
+            titles.append(cleaned)
+    return titles, "regex"
+
+
 def fetch_ppomppu_product_deals(existing_keys: set[tuple[str, str, str]]) -> list[dict]:
     rp = RobotFileParser()
     try:
@@ -530,9 +608,9 @@ def fetch_ppomppu_product_deals(existing_keys: set[tuple[str, str, str]]) -> lis
         req = urllib.request.Request(PPOMPPU_RSS, headers={"User-Agent": USER_AGENT})
         with urllib.request.urlopen(req, timeout=12) as resp:
             xml_bytes = resp.read(700_000)
-        root = ET.fromstring(xml_bytes)
-        for node in root.findall(".//item")[:60]:
-            title = (node.findtext("title") or "").strip()
+        titles, mode = _extract_rss_titles(xml_bytes)
+        print(f"[info] ppomppu RSS parsed via {mode}: {len(titles)} titles")
+        for title in titles:
             item = parse_product_deal_title(title, TODAY)
             if not item or not is_valid_item(item):
                 continue
@@ -542,9 +620,8 @@ def fetch_ppomppu_product_deals(existing_keys: set[tuple[str, str, str]]) -> lis
             found.append(item)
             print(f"[ok] NEW product deal: [{item['category']}] {item['brand']} / {item['product']} ({item['deal_label']})")
     except Exception as exc:
-        print(f"[warn] ppomppu RSS skipped: {type(exc).__name__}")
+        print(f"[warn] ppomppu RSS skipped: {type(exc).__name__}: {exc}")
     return found
-
 
 def discover_extra_sources(index_html: str, known_urls: set[str]) -> list[tuple[str, str, str, str]]:
     extras: list[tuple[str, str, str, str]] = []
