@@ -18,6 +18,22 @@
   {
     "available": true,
     "terms_complete": true,
+    "brand": "29CM",
+    "product": "12월 이구데이 이구런 선착순 특가",
+    "where": "29CM",
+    "category": "패션",
+    "price": 30000,
+    "regular": 100000,
+    "shipping": 0,
+    "start": "2026-12-29",
+    "end": "2026-12-31",
+    "condition": "최대 70% 할인",
+    "restriction": "세일모닝 공개 일정 자동 수집",
+    "purchase_url": "https://www.29cm.co.kr/"
+  },
+  {
+    "available": true,
+    "terms_complete": true,
     "brand": "스팀",
     "product": "스팀 겨울 세일 2026",
     "where": "스팀",
